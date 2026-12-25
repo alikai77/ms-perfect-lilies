@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>For My Ms. Perfect — Generative Lilies</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000000;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body:active { cursor: grabbing; }
+  #stage {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+    background: #000000;
+  }
+  .frame {
+    position: fixed; inset: 18px;
+    border: 1px solid rgba(255, 160, 210, 0.07);
+    pointer-events: none;
+  }
+  .caption-wrap {
+    position: fixed;
+    left: 0; right: 0; bottom: clamp(24px, 4.5vh, 52px);
+    text-align: center;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .divider {
+    display: flex; align-items: center; justify-content: center;
+    gap: 12px; margin: 0 auto 14px;
+    width: min(340px, 62vw);
+  }
+  .divider::before, .divider::after {
+    content: ""; height: 1px; flex: 1;
+    background: linear-gradient(90deg, transparent, rgba(255, 130, 195, 0.45), transparent);
+  }
+  .divider span {
+    font-size: 10px;
+    color: rgba(255, 190, 225, 0.7);
+    text-shadow: 0 0 10px rgba(255, 90, 175, 0.8);
+  }
+  .caption {
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+    font-style: italic;
+    font-weight: 400;
+    font-size: clamp(14px, 1.9vw, 21px);
+    letter-spacing: 0.045em;
+    line-height: 1.65;
+    color: #ffe4f1;
+    text-shadow:
+      0 0 8px rgba(255, 140, 200, 0.85),
+      0 0 22px rgba(255, 60, 155, 0.55),
+      0 0 48px rgba(255, 40, 140, 0.30);
+    animation: breathe 5.2s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { opacity: 0.82; text-shadow: 0 0 8px rgba(255,140,200,.7), 0 0 20px rgba(255,60,155,.45), 0 0 44px rgba(255,40,140,.22); }
+    50%      { opacity: 1;    text-shadow: 0 0 12px rgba(255,175,220,1), 0 0 30px rgba(255,80,175,.75), 0 0 64px rgba(255,50,150,.42); }
+  }
+  .hint {
+    position: fixed; left: 30px; top: 28px;
+    font: 10px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: rgba(255, 170, 215, 0.38);
+    pointer-events: none;
+    transition: opacity 1.2s ease;
+    z-index: 3;
+  }
+  .hint.gone { opacity: 0; }
+  .star-note {
+    position: fixed;
+    right: clamp(120px, 16vw, 250px);
+    top: clamp(125px, 17vh, 190px);
+    text-align: right;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 3;
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-style: italic;
+    font-size: clamp(9px, 0.85vw, 12px);
+    letter-spacing: 0.12em;
+    color: rgba(155, 172, 198, 0.44);
+    text-shadow: 0 0 10px rgba(120, 155, 215, 0.16);
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div class="frame"></div>
+<div class="hint" id="hint">drag to rotate &nbsp;·&nbsp; scroll to zoom</div>
+<div class="star-note">the night we see this together</div>
+<div class="caption-wrap">
+  <div class="divider"><span>&#9671;</span></div>
+  <div class="caption">Can't give you a real flower from this far, but I made this for my Ms. <br>Perfect (.</div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const hint = document.getElementById('hint');
+
+  // ---------------------------------------------------------------------------
+  // Palette — soft pink, magenta, white highlights, emerald stems, blue-white stars
+  // ---------------------------------------------------------------------------
+  const PALETTE = [
+    [205,  42, 118],  // 0 deep rose
+    [255,  72, 166],  // 1 magenta
+    [255, 142, 199],  // 2 soft pink
+    [255, 198, 228],  // 3 blush
+    [255, 246, 252],  // 4 white highlight
+    [ 22, 128,  88],  // 5 deep emerald
+    [ 74, 220, 158],  // 6 emerald glow
+    [205, 255, 232],  // 7 mint highlight
+    [255, 220, 190],  // 8 warm anther
+    [160, 205, 255],  // 9 star blue
+    [222, 240, 255]   // 10 star blue-white
+  ];
+  const ALPHA_STEPS = 14;
+  const colorTable = PALETTE.map(([r, g, b]) => {
+    const row = [];
+    for (let i = 0; i < ALPHA_STEPS; i++) {
+      const a = (i + 1) / ALPHA_STEPS;
+      row.push(`rgba(${r},${g},${b},${a.toFixed(3)})`);
+    }
+    return row;
+  });
+
+  // Pre-rendered radial glow sprites
+  function makeGlow(rgb) {
+    const s = 40, c = document.createElement('canvas');
+    c.width = c.height = s;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(s/2, s/2, 0, s/2, s/2, s/2);
+    grad.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.95)`);
+    grad.addColorStop(0.22, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.42)`);
+    grad.addColorStop(0.6, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.09)`);
+    grad.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, s, s);
+    return c;
+  }
+  const GLOWS = PALETTE.map(makeGlow);
+
+  // ---------------------------------------------------------------------------
+  // Particle store
+  // ---------------------------------------------------------------------------
+  const P = {
+    lx: [], ly: [], lz: [],
+    nx: [], ny: [], nz: [],
+    u:  [], c:  [], s:  [],
+    b:  [], ph: [],
+    g:  [], gr: [], ch: [],
+    n: 0
+  };
+  const GLYPHS = ['\u00b7', '\u2219', ':', '+', '*', '\u25e6', '\u00b0', 'x', '\u2726'];
+
+  function addParticle(x, y, z, nx, ny, nz, u, c, size, bright, phase, glow, group, glyph) {
+    P.lx.push(x); P.ly.push(y); P.lz.push(z);
+    P.nx.push(nx); P.ny.push(ny); P.nz.push(nz);
+    P.u.push(u); P.c.push(c); P.s.push(size);
+    P.b.push(bright); P.ph.push(phase);
+    P.g.push(glow); P.gr.push(group); P.ch.push(glyph);
+    P.n++;
+  }
+
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+
+  // ---------------------------------------------------------------------------
+  // Parametric lily petal surface (flower axis = +Z, toward viewer)
+  // ---------------------------------------------------------------------------
+  function petalPoint(theta, u, v, len, wid, cup, recurve, ridge) {
+    const r = 0.04 + u * len;
+    const profile = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(u, 0.78))), 0.82) * (1 - 0.12 * u);
+    const s = v * wid * profile;
+    const z = cup * Math.sin(Math.PI * u * 0.72)
+            - recurve * Math.pow(u, 3.1)
+            + cup * 0.42 * (1 - v * v) * Math.sin(Math.PI * u)
+            + ridge * Math.exp(-v * v * 7.0) * Math.sin(Math.PI * u);
+    const ct = Math.cos(theta), st = Math.sin(theta);
+    return [r * ct - s * st, r * st + s * ct, z];
+  }
+
+  function surfaceNormal(fn, u, v) {
+    const e = 0.008;
+    const a = fn(u + e, v), b = fn(u - e, v);
+    const c = fn(u, v + e), d = fn(u, v - e);
+    const du = [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+    const dv = [c[0]-d[0], c[1]-d[1], c[2]-d[2]];
+    let nx = du[1]*dv[2] - du[2]*dv[1];
+    let ny = du[2]*dv[0] - du[0]*dv[2];
+    let nz = du[0]*dv[1] - du[1]*dv[0];
+    const l = Math.hypot(nx, ny, nz) || 1;
+    return [nx/l, ny/l, nz/l];
+  }
+
+  function petalColor(u, v, rand) {
+    const edge = Math.abs(v);
+    if (edge > 0.9 && rand < 0.55) return rand < 0.25 ? 4 : 3;
+    if (u < 0.18) return rand < 0.55 ? 0 : 1;
+    const t = rand + 0.22 * u + 0.12 * edge;
+    if (t > 1.02) return 4;
+    if (t > 0.78) return 3;
+    if (t > 0.50) return 2;
+    if (t > 0.24) return 1;
+    return 0;
+  }
+
+  function buildFlower(group, cfg) {
+    const { petals, len, wid, cup, recurve, ridge, twist, count, phase } = cfg;
+    for (let k = 0; k < petals; k++) {
+      const theta = (k / petals) * Math.PI * 2 + twist;
+      const fn = (u, v) => petalPoint(theta, u, v, len, wid, cup, recurve, ridge);
+
+      // Stippled translucent interior
+      for (let i = 0; i < count; i++) {
+        const u = Math.pow(Math.random(), 0.92);
+        let v = rnd(-1, 1);
+        if (Math.random() < 0.38) v = Math.sign(v) * (1 - Math.pow(Math.random(), 1.9));
+        const p = fn(u, v);
+        const n = surfaceNormal(fn, u, v);
+        const c = petalColor(u, v, Math.random());
+        const glyph = (Math.random() < 0.045) ? Math.floor(Math.random() * GLYPHS.length) : -1;
+        addParticle(
+          p[0], p[1], p[2], n[0], n[1], n[2],
+          u + k * 0.11, c,
+          glyph >= 0 ? rnd(0.011, 0.017) : rnd(0.008, 0.018),
+          rnd(0.45, 0.95) + (c === 4 ? 0.2 : 0),
+          rnd(0, Math.PI * 2),
+          c >= 3 && Math.random() < 0.055 ? 1 : 0,
+          group, glyph
+        );
+      }
+
+      // Luminous petal rims (glass edge highlight)
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 110; i++) {
+          const u = i / 109;
+          const p = fn(u, side * 0.985);
+          const n = surfaceNormal(fn, u, side * 0.985);
+          addParticle(p[0], p[1], p[2], n[0], n[1], n[2],
+            u + k * 0.11, Math.random() < 0.42 ? 4 : 3,
+            rnd(0.009, 0.015), rnd(0.75, 1.0), rnd(0, 6.28),
+            Math.random() < 0.09 ? 1 : 0, group,
+            Math.random() < 0.06 ? 5 : -1);
+        }
+      }
+
+      // Central midrib + delicate side veins
+      for (let i = 0; i < 70; i++) {
+        const u = i / 69;
+        const p = fn(u, 0);
+        const n = surfaceNormal(fn, u, 0);
+        addParticle(p[0], p[1], p[2], n[0], n[1], n[2],
+          u + k * 0.11, u < 0.28 ? 1 : 3, rnd(0.008, 0.013),
+          rnd(0.5, 0.85), rnd(0, 6.28), 0, group, -1);
+      }
+      for (const s0 of [-0.45, 0.45]) {
+        for (let i = 0; i < 38; i++) {
+          const u = 0.12 + (i / 37) * 0.76;
+          const v = s0 * Math.sin(Math.PI * u);
+          const p = fn(u, v);
+          const n = surfaceNormal(fn, u, v);
+          addParticle(p[0], p[1], p[2], n[0], n[1], n[2],
+            u + k * 0.11, 2, rnd(0.007, 0.011), rnd(0.35, 0.65),
+            rnd(0, 6.28), 0, group, -1);
+        }
+      }
+    }
+
+    // Lily stamens: filaments + glowing anthers
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + twist + 0.25;
+      const flen = len * rnd(0.44, 0.56);
+      for (let i = 0; i < 42; i++) {
+        const t = i / 41;
+        const r = 0.03 + t * flen * 0.58;
+        const z = 0.12 + t * flen * 0.82;
+        addParticle(r * Math.cos(a), r * Math.sin(a), z,
+          Math.cos(a), Math.sin(a), -0.3, t + k * 0.2,
+          t > 0.82 ? 8 : 3, rnd(0.008, 0.013), rnd(0.55, 0.95),
+          rnd(0, 6.28), t > 0.9 ? 1 : 0, group, -1);
+      }
+      const ar = 0.03 + 0.58 * flen, az = 0.12 + 0.82 * flen;
+      for (let j = 0; j < 16; j++) {
+        addParticle(ar * Math.cos(a) + rnd(-0.04, 0.04),
+                    ar * Math.sin(a) + rnd(-0.04, 0.04),
+                    az + rnd(-0.04, 0.04),
+                    0, 0, 1, 0.95, 8, rnd(0.013, 0.023),
+                    rnd(0.8, 1.0), rnd(0, 6.28), 1, group, -1);
+      }
+    }
+    for (let i = 0; i < 42; i++) {
+      const t = i / 41;
+      addParticle(0, 0, 0.1 + t * len * 0.68, 0, 0, 1, t, 7,
+        rnd(0.008, 0.013), 0.55 + 0.3 * t, rnd(0, 6.28), 0, group, -1);
+    }
+  }
+
+  // Lily bud: open=0 fully closed, open>0 slightly parted
+  function buildBud(group, cfg) {
+    const { len, wid, count, open = 0 } = cfg;
+    for (let k = 0; k < 6; k++) {
+      const theta = (k / 6) * Math.PI * 2;
+      const fn = (u, v) => {
+        const r = 0.02 + wid * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.82)), 0.75) * (0.45 + 0.55 * u)
+                + open * 0.58 * Math.pow(u, 2.2);
+        const s = v * r * (0.62 + open * 0.35);
+        const z = u * len * (1 - open * 0.16 * u);
+        const ct = Math.cos(theta), st = Math.sin(theta);
+        return [r * ct - s * st, r * st + s * ct, z];
+      };
+      for (let i = 0; i < count; i++) {
+        const u = Math.random();
+        const v = rnd(-1, 1);
+        const p = fn(u, v);
+        const n = surfaceNormal(fn, u, v);
+        let c;
+        const greenEnd = 0.30 - open * 0.12;
+        if (u < greenEnd) c = Math.random() < 0.6 ? 5 : 6;
+        else if (u < greenEnd + 0.22) c = Math.random() < 0.5 ? 6 : 2;
+        else c = petalColor(u, v, Math.random());
+        addParticle(p[0], p[1], p[2], n[0], n[1], n[2],
+          u + k * 0.09, c, rnd(0.008, 0.016),
+          rnd(0.45, 0.9), rnd(0, 6.28),
+          c >= 3 && Math.random() < 0.04 ? 1 : 0, group,
+          Math.random() < 0.04 ? Math.floor(Math.random() * 6) : -1);
+      }
+      for (let i = 0; i < 55; i++) {
+        const u = i / 54;
+        const p = fn(u, 0.98);
+        const n = surfaceNormal(fn, u, 0.98);
+        addParticle(p[0], p[1], p[2], n[0], n[1], n[2],
+          u + k * 0.09, u > 0.45 ? 3 : 6, rnd(0.008, 0.013),
+          rnd(0.6, 0.95), rnd(0, 6.28), 0, group, -1);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stems, leaves, crystalline wrap & light ribbon (group 5 = bouquet space)
+  // ---------------------------------------------------------------------------
+  const BQ = 5;
+
+  function bezier(a, b, c, d, t) {
+    const s = 1 - t;
+    return s*s*s*a + 3*s*s*t*b + 3*s*t*t*c + t*t*t*d;
+  }
+  function buildStem(from, c1, c2, to, count, radius) {
+    for (let i = 0; i < count; i++) {
+      const t = Math.random();
+      const x = bezier(from[0], c1[0], c2[0], to[0], t);
+      const y = bezier(from[1], c1[1], c2[1], to[1], t);
+      const z = bezier(from[2], c1[2], c2[2], to[2], t);
+      const a = Math.random() * Math.PI * 2;
+      const rr = radius * (0.7 + 0.3 * Math.sin(Math.PI * t)) * Math.sqrt(Math.random());
+      const nx = Math.cos(a), nz = Math.sin(a);
+      const isRim = Math.abs(nx) > 0.75;
+      addParticle(x + nx * rr, y, z + nz * rr,
+        nx, 0, nz, t,
+        isRim ? 6 : (Math.random() < 0.65 ? 5 : 6),
+        rnd(0.008, 0.014), rnd(0.42, 0.85), rnd(0, 6.28),
+        isRim && Math.random() < 0.04 ? 1 : 0, BQ,
+        Math.random() < 0.02 ? 2 : -1);
+    }
+  }
+
+  function buildLeaf(origin, angle, lift, length, width, count) {
+    const ca = Math.cos(angle), sa = Math.sin(angle);
+    const fn = (u, v) => {
+      const r = u * length;
+      const w = v * width * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.75)), 0.9);
+      const x = origin[0] + r * ca - w * sa;
+      const y = origin[1] + lift * Math.sin(Math.PI * u * 0.85) - 0.45 * u * u * length;
+      const z = origin[2] + r * sa + w * ca;
+      return [x, y, z];
+    };
+    for (let i = 0; i < count; i++) {
+      const u = Math.random(), v = rnd(-1, 1);
+      const p = fn(u, v), n = surfaceNormal(fn, u, v);
+      const edge = Math.abs(v) > 0.88;
+      const c = edge ? 6 : (Math.random() < 0.7 ? 5 : 6);
+      addParticle(p[0], p[1], p[2], n[0], n[1], n[2], u,
+        c, rnd(0.008, 0.014), rnd(0.4, 0.85), rnd(0, 6.28),
+        edge && Math.random() < 0.05 ? 1 : 0, BQ, -1);
+    }
+    for (let i = 0; i < 55; i++) {
+      const u = i / 54;
+      const p = fn(u, 0), n = surfaceNormal(fn, u, 0);
+      addParticle(p[0], p[1], p[2], n[0], n[1], n[2], u, 7,
+        rnd(0.007, 0.011), rnd(0.5, 0.9), rnd(0, 6.28), 0, BQ, -1);
+    }
+  }
+
+  // Translucent faceted crystal/glass wrap around the lower stems
+  const WRAP_Y0 = -3.32, WRAP_Y1 = -1.28;
+  function wrapPoint(theta, t) {
+    const y = WRAP_Y0 + t * (WRAP_Y1 - WRAP_Y0);
+    const facet = 1 + 0.045 * Math.cos(theta * 8);
+    const r = (0.38 + 0.82 * t) * facet;
+    const cx = 0.04 * (1 - t);
+    return [cx + r * Math.cos(theta), y, -0.12 + r * Math.sin(theta) * 0.92];
+  }
+  function buildWrap() {
+    // Glassy stipple across the cone surface
+    for (let i = 0; i < 3400; i++) {
+      const t = Math.pow(Math.random(), 0.85);
+      const theta = Math.random() * Math.PI * 2;
+      const p = wrapPoint(theta, t);
+      const nx = Math.cos(theta), nz = Math.sin(theta);
+      const sheen = Math.pow(Math.max(0, Math.cos(theta - 0.72)), 5);
+      const edge = Math.abs(Math.cos(theta * 4)) > 0.90;
+      const c = sheen > 0.4 ? 4 : (edge ? 3 : (Math.random() < 0.72 ? 3 : (Math.random() < 0.6 ? 2 : 7)));
+      const bright = (0.20 + 0.34 * sheen + (edge ? 0.22 : 0)) * rnd(0.6, 1.3);
+      addParticle(p[0], p[1], p[2], nx, 0.35, nz, t,
+        c, rnd(0.007, 0.014), bright, rnd(0, 6.28),
+        (sheen > 0.6 || edge) && Math.random() < 0.035 ? 1 : 0, BQ,
+        Math.random() < 0.025 ? Math.floor(Math.random() * 5) : -1);
+    }
+    // Facet edges (vertical glass ridges)
+    for (let f = 0; f < 8; f++) {
+      const theta = (f / 8) * Math.PI * 2;
+      for (let i = 0; i < 105; i++) {
+        const t = i / 104;
+        const p = wrapPoint(theta, t);
+        addParticle(p[0], p[1], p[2], Math.cos(theta), 0.3, Math.sin(theta),
+          t, Math.random() < 0.55 ? 4 : 3, rnd(0.008, 0.013),
+          rnd(0.45, 0.82), rnd(0, 6.28), Math.random() < 0.06 ? 1 : 0, BQ, -1);
+      }
+    }
+    // Top opening rim + bottom rim
+    for (const [t, count] of [[1, 260], [0, 160]]) {
+      for (let i = 0; i < count; i++) {
+        const theta = (i / count) * Math.PI * 2 + rnd(-0.01, 0.01);
+        const p = wrapPoint(theta, t);
+        addParticle(p[0], p[1], p[2], Math.cos(theta), 0.5, Math.sin(theta),
+          t, Math.random() < 0.5 ? 4 : 3, rnd(0.009, 0.015),
+          rnd(0.6, 0.95), rnd(0, 6.28), Math.random() < 0.07 ? 1 : 0, BQ,
+          Math.random() < 0.05 ? 5 : -1);
+      }
+    }
+    // Faint diagonal crystal lattice
+    for (let s = 0; s < 6; s++) {
+      const off = (s / 6) * Math.PI * 2;
+      for (const dir of [-1, 1]) {
+        for (let i = 0; i < 60; i++) {
+          const t = i / 59;
+          const theta = off + dir * t * 1.15;
+          const p = wrapPoint(theta, t);
+          addParticle(p[0], p[1], p[2], Math.cos(theta), 0.3, Math.sin(theta),
+            t, 3, rnd(0.006, 0.010), rnd(0.28, 0.55), rnd(0, 6.28), 0, BQ, -1);
+        }
+      }
+    }
+  }
+
+  // Delicate glowing ribbon band + bow made of light particles
+  function buildRibbon() {
+    const ty = -2.16;
+    const t = (ty - WRAP_Y0) / (WRAP_Y1 - WRAP_Y0);
+    const bandR = 0.38 + 0.82 * t + 0.045;
+
+    // Ribbon band circling the waist
+    for (let row = -2; row <= 2; row++) {
+      for (let i = 0; i < 200; i++) {
+        const theta = (i / 200) * Math.PI * 2 + row * 0.013;
+        const r = bandR + 0.012 * Math.sin(theta * 8);
+        const y = ty + row * 0.042 + 0.018 * Math.sin(theta * 2);
+        const c = (row === 0 && Math.random() < 0.6) ? 4 : (Math.random() < 0.5 ? 3 : 2);
+        addParticle(0.04 + r * Math.cos(theta), y, -0.12 + r * Math.sin(theta) * 0.92,
+          Math.cos(theta), 0, Math.sin(theta), 0.5, c,
+          rnd(0.009, 0.015), rnd(0.65, 1.0), rnd(0, 6.28),
+          Math.random() < 0.08 ? 1 : 0, BQ,
+          Math.random() < 0.03 ? 5 : -1);
+      }
+    }
+
+    // Bow centered on the front of the waist
+    const K = [0.04, ty + 0.02, -0.12 + bandR * 0.92 + 0.10];
+    for (const side of [-1, 1]) {
+      // Three filament strands per loop for soft ribbon volume
+      for (let strand = 0; strand < 3; strand++) {
+        const sw = 1 - strand * 0.14;
+        for (let i = 0; i < 135; i++) {
+          const a = (i / 134) * Math.PI * 2;
+          const x = K[0] + side * (0.05 + 0.23 * sw * (1 - Math.cos(a)));
+          const y = K[1] + 0.19 * sw * Math.sin(a) + 0.045 * (1 - Math.cos(a));
+          const z = K[2] + 0.07 * Math.sin(a) + strand * 0.012;
+          addParticle(x + rnd(-0.006, 0.006), y + rnd(-0.006, 0.006), z,
+            side, 0.2, 0.9, i / 134,
+            strand === 0 ? (Math.random() < 0.55 ? 4 : 3) : 2,
+            rnd(0.009, 0.015), rnd(0.65, 1.0), rnd(0, 6.28),
+            strand === 0 && Math.random() < 0.08 ? 1 : 0, BQ,
+            Math.random() < 0.03 ? 6 : -1);
+        }
+      }
+      // Flowing ribbon tail
+      for (let strand = -1; strand <= 1; strand++) {
+        for (let i = 0; i < 95; i++) {
+          const u = i / 94;
+          const x = K[0] + side * (0.07 + 0.32 * u + 0.055 * Math.sin(u * 5.5));
+          const y = K[1] - 0.08 - 0.92 * u;
+          const z = K[2] - 0.04 * u + strand * 0.018;
+          addParticle(x + strand * 0.022, y + rnd(-0.005, 0.005), z,
+            0, 0.2, 1, u, strand === 0 ? 4 : 2,
+            rnd(0.008, 0.014), rnd(0.5, 0.9), rnd(0, 6.28),
+            Math.random() < 0.04 ? 1 : 0, BQ, -1);
+        }
+      }
+    }
+    // Glowing knot
+    for (let i = 0; i < 180; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 0.09;
+      addParticle(K[0] + r * Math.cos(a), K[1] + r * Math.sin(a) * 0.85,
+        K[2] + 0.02 + rnd(0, 0.04), 0, 0, 1, 0.5,
+        Math.random() < 0.7 ? 4 : 3, rnd(0.011, 0.019),
+        rnd(0.75, 1.0), rnd(0, 6.28), Math.random() < 0.12 ? 1 : 0, BQ,
+        Math.random() < 0.05 ? 8 : -1);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build the full bouquet: 3 blooming lilies + 2 buds (5 flowers),
+  // 5 curved stems, leaves, crystal wrap and glowing bow
+  // ---------------------------------------------------------------------------
+  const ANCHORS = [
+    [-1.38,  0.05,  0.22],  // 0: large left bloom
+    [ 1.34,  0.60, -0.22],  // 1: right bloom
+    [ 0.76, -1.16,  0.70],  // 2: closed bud (front right)
+    [-0.05,  1.34, -0.38],  // 3: crown bloom (top center)
+    [-0.86, -1.36,  0.72],  // 4: slightly open bud (front left)
+    [ 0,     0,     0   ]   // 5: stems / leaves / wrap / ribbon
+  ];
+  const SCALES = [1.0, 0.88, 0.86, 0.80, 0.76, 1.0];
+
+  buildFlower(0, { petals: 6, len: 1.55, wid: 0.68, cup: 0.52, recurve: 0.44,
+                   ridge: 0.10, twist: 0.12, count: 880, phase: 0.0 });
+  buildFlower(1, { petals: 6, len: 1.42, wid: 0.62, cup: 0.48, recurve: 0.40,
+                   ridge: 0.09, twist: 0.55, count: 780, phase: 1.4 });
+  buildBud(2,    { len: 1.28, wid: 0.32, count: 230, open: 0 });
+  buildFlower(3, { petals: 6, len: 1.36, wid: 0.60, cup: 0.46, recurve: 0.36,
+                   ridge: 0.09, twist: 0.32, count: 720, phase: 2.6 });
+  buildBud(4,    { len: 1.18, wid: 0.30, count: 240, open: 0.30 });
+
+  const BASE = [0.02, -3.42, -0.52];
+  buildStem(BASE, [-0.40, -2.15, -0.25], [-1.00, -1.25, 0.10], ANCHORS[0], 850, 0.050);
+  buildStem(BASE, [ 0.48, -2.05, -0.48], [ 1.10, -0.72, -0.30], ANCHORS[1], 780, 0.045);
+  buildStem(BASE, [ 0.16, -2.35, -0.08], [ 0.58, -1.75, 0.38], ANCHORS[2], 620, 0.042);
+  buildStem(BASE, [-0.05, -2.20, -0.60], [-0.06, -0.25, -0.55], ANCHORS[3], 820, 0.044);
+  buildStem(BASE, [-0.12, -2.30, -0.10], [-0.68, -1.80, 0.36], ANCHORS[4], 620, 0.040);
+
+  buildLeaf([-0.26, -2.45, -0.22], 2.55, 0.32, 1.40, 0.30, 300);
+  buildLeaf([ 0.30, -2.30, -0.34], 0.55, 0.36, 1.30, 0.28, 290);
+  buildLeaf([-0.05, -2.92, -0.20], 3.65, 0.24, 1.10, 0.24, 240);
+  buildLeaf([ 0.20, -1.92,  0.06], 0.15, 0.28, 1.00, 0.22, 220);
+  buildLeaf([-0.18, -1.78, -0.30], 2.15, 0.30, 0.95, 0.21, 200);
+
+  buildWrap();
+  buildRibbon();
+
+  // Floating light dust
+  const dust = [];
+  for (let i = 0; i < 250; i++) {
+    dust.push({
+      x: Math.random(), y: Math.random(),
+      z: rnd(0.25, 1.0),
+      r: rnd(0.5, 1.7),
+      vx: rnd(-0.004, 0.004), vy: rnd(-0.011, -0.002),
+      ph: rnd(0, 6.28), sp: rnd(0.6, 2.0),
+      c: Math.random() < 0.6 ? 3 : (Math.random() < 0.7 ? 2 : 7),
+      glyph: Math.random() < 0.08 ? '\u00b7' : null
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Subtle celestial background: faint sky stars + Orion's Belt & Rigel
+  // ---------------------------------------------------------------------------
+  const skyStars = [];
+  for (let i = 0; i < 95; i++) {
+    skyStars.push({
+      x: Math.random(), y: Math.random() * 0.78,
+      r: rnd(0.5, 1.5), ph: rnd(0, 6.28), sp: rnd(0.4, 1.2),
+      c: Math.random() < 0.65 ? 9 : 10,
+      br: rnd(0.08, 0.28)
+    });
+  }
+
+  // Orion belt star halos (stippled light particles around each star)
+  function makeStarHalo(n) {
+    const a = [];
+    for (let i = 0; i < n; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = Math.pow(Math.random(), 0.7);
+      a.push({ ang, rad, r: rnd(0.55, 1.4), ph: rnd(0, 6.28), sp: rnd(0.8, 2.2) });
+    }
+    return a;
+  }
+  const ORION = {
+    belt: [
+      { name: 'Mintaka', ox:  0.00, oy: 0.00, size: 0.85, c: 10, ph: 0.4, halo: makeStarHalo(22) },
+      { name: 'Alnilam', ox: -1.00, oy: 0.30, size: 1.00, c: 10, ph: 2.1, halo: makeStarHalo(26) },
+      { name: 'Alnitak', ox: -2.00, oy: 0.60, size: 0.88, c:  9, ph: 4.0, halo: makeStarHalo(22) }
+    ],
+    rigel: { name: 'Rigel', ox: 0.55, oy: 2.50, size: 1.65, c: 10, ph: 1.2, halo: makeStarHalo(42) }
+  };
+
+  function drawStar(star, x, y, d, t) {
+    const tw = 0.78 + 0.22 * Math.sin(t * 0.85 + star.ph) * Math.sin(t * 0.37 + star.ph * 0.7);
+    const S = d * star.size / 12;
+    ctx.globalCompositeOperation = 'lighter';
+
+    // wide soft glow + inner halo (kept deliberately dim)
+    const g1 = 62 * S * (0.92 + 0.08 * tw);
+    ctx.globalAlpha = 0.19 * tw;
+    ctx.drawImage(GLOWS[9], x - g1/2, y - g1/2, g1, g1);
+    const g2 = 26 * S;
+    ctx.globalAlpha = 0.42 * tw;
+    ctx.drawImage(GLOWS[10], x - g2/2, y - g2/2, g2, g2);
+    const g3 = 9 * S;
+    ctx.globalAlpha = 0.58;
+    ctx.drawImage(GLOWS[4], x - g3/2, y - g3/2, g3, g3);
+
+    // soft lens flare streaks
+    const fl = 46 * S * tw;
+    const gradH = ctx.createLinearGradient(x - fl, y, x + fl, y);
+    gradH.addColorStop(0, 'rgba(150,200,255,0)');
+    gradH.addColorStop(0.5, `rgba(200,225,255,${(0.13 * tw).toFixed(3)})`);
+    gradH.addColorStop(1, 'rgba(150,200,255,0)');
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = gradH;
+    ctx.fillRect(x - fl, y - 0.7 * star.size, fl * 2, 1.4 * star.size);
+
+    const flV = 26 * S * tw;
+    const gradV = ctx.createLinearGradient(x, y - flV, x, y + flV);
+    gradV.addColorStop(0, 'rgba(150,200,255,0)');
+    gradV.addColorStop(0.5, `rgba(200,225,255,${(0.09 * tw).toFixed(3)})`);
+    gradV.addColorStop(1, 'rgba(150,200,255,0)');
+    ctx.fillStyle = gradV;
+    ctx.fillRect(x - 0.7 * star.size, y - flV, 1.4 * star.size, flV * 2);
+
+    // subtle diagonal diffraction spikes
+    ctx.strokeStyle = `rgba(190,215,255,${(0.05 * tw).toFixed(3)})`;
+    ctx.lineWidth = 0.7;
+    const sp = 19 * S;
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(x - sp * 0.7, y + s * sp * 0.7);
+      ctx.lineTo(x + sp * 0.7, y - s * sp * 0.7);
+      ctx.stroke();
+    }
+
+    // faint ghost flare
+    ctx.globalAlpha = 0.05 * tw;
+    ctx.drawImage(GLOWS[9], x + 18 * S - 7, y - 7, 14, 14);
+
+    // sparkling light-particle halo
+    for (let i = 0; i < star.halo.length; i++) {
+      const h = star.halo[i];
+      const rr = (4 + 12 * h.rad) * S;
+      const a = h.ang + t * 0.045 * (i % 2 ? 1 : -1);
+      const px = x + Math.cos(a) * rr;
+      const py = y + Math.sin(a) * rr * 0.85;
+      const hv = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * h.sp + h.ph));
+      ctx.fillStyle = colorTable[i % 5 === 0 ? 4 : star.c][Math.min(ALPHA_STEPS - 1, Math.floor(hv * tw * 0.42 * ALPHA_STEPS))];
+      ctx.fillRect(px, py, h.r * (0.7 + 0.5 * S), h.r * (0.7 + 0.5 * S));
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCelestial(t) {
+    // faint blue celestial haze in the top-right dark corner
+    const cs = Math.min(W, H) / 900;
+    const ox = W - 175 * cs, oy = 96 * cs;
+    const d = 36 * cs;
+    const bx = ox - d, by = oy + 0.30 * d;   // belt center
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const haze = ctx.createRadialGradient(bx, by + d, 0, bx, by + d, 250 * cs);
+    haze.addColorStop(0, 'rgba(26, 48, 96, 0.08)');
+    haze.addColorStop(0.55, 'rgba(16, 28, 64, 0.03)');
+    haze.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, W, H);
+
+    // distant dim sky stars
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < skyStars.length; i++) {
+      const s = skyStars[i];
+      const tw = 0.55 + 0.45 * Math.sin(t * s.sp + s.ph);
+      ctx.fillStyle = colorTable[s.c][Math.min(ALPHA_STEPS - 1, Math.floor(s.br * tw * ALPHA_STEPS))];
+      ctx.fillRect(s.x * W, s.y * H, s.r, s.r);
+    }
+
+    // very faint delicate constellation lines (stippled + thin stroke)
+    const beltPts = ORION.belt.map(s => [ox + s.ox * d, oy + s.oy * d]);
+    const rigelPt = [ox + ORION.rigel.ox * d, oy + ORION.rigel.oy * d];
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = 'rgba(160, 200, 255, 0.13)';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(beltPts[0][0], beltPts[0][1]);
+    ctx.lineTo(beltPts[1][0], beltPts[1][1]);
+    ctx.lineTo(beltPts[2][0], beltPts[2][1]);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(150, 190, 255, 0.055)';
+    ctx.setLineDash([2, 6]);
+    ctx.beginPath();
+    ctx.moveTo(beltPts[1][0], beltPts[1][1]);
+    ctx.lineTo(rigelPt[0], rigelPt[1]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const [a, b] of [[beltPts[0], beltPts[1]], [beltPts[1], beltPts[2]], [beltPts[1], rigelPt]]) {
+      const steps = Math.round(Math.hypot(b[0]-a[0], b[1]-a[1]) / 6);
+      for (let i = 1; i < steps; i++) {
+        const u = i / steps;
+        const px = a[0] + (b[0]-a[0]) * u;
+        const py = a[1] + (b[1]-a[1]) * u;
+        ctx.fillStyle = colorTable[9][Math.floor((a === beltPts[1] && b === rigelPt ? 0.12 : 0.25) * ALPHA_STEPS)];
+        ctx.fillRect(px, py, 0.9, 0.9);
+      }
+    }
+
+    // Belt stars + Rigel
+    for (let i = 0; i < ORION.belt.length; i++) {
+      drawStar(ORION.belt[i], beltPts[i][0], beltPts[i][1], d, t);
+    }
+    drawStar(ORION.rigel, rigelPt[0], rigelPt[1], d, t);
+  }
+
+  // ---------------------------------------------------------------------------
+  // View / interaction state
+  // ---------------------------------------------------------------------------
+  let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, baseScale = 1;
+  let yaw = -0.12, targetYaw = -0.12;
+  let pitch = 0.04, targetPitch = 0.04;
+  let zoom = 1, targetZoom = 1;
+  let dragging = false, lastX = 0, lastY = 0;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    cx = W * 0.48;
+    cy = H * 0.45;
+    baseScale = Math.min(W / 1150, H / 980);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    lastX = e.clientX; lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    if (Math.abs(dx) + Math.abs(dy) > 2) hint.classList.add('gone');
+    targetYaw += dx * 0.0065;
+    targetPitch = clamp(targetPitch + dy * 0.0055, -0.85, 0.85);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  const endDrag = () => { dragging = false; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    targetZoom = clamp(targetZoom * (e.deltaY > 0 ? 0.93 : 1.075), 0.62, 1.65);
+  }, { passive: false });
+  canvas.addEventListener('dblclick', () => {
+    targetYaw = -0.12; targetPitch = 0.04; targetZoom = 1;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Rotation helpers
+  // ---------------------------------------------------------------------------
+  function userMatrix(y, p) {
+    const cy_ = Math.cos(y), sy = Math.sin(y);
+    const cp = Math.cos(p), sp = Math.sin(p);
+    return [
+      cy_,  sy * sp,  sy * cp,
+      0,    cp,      -sp,
+     -sy,  cy_ * sp,  cy_ * cp
+    ];
+  }
+  function mul3(a, b) {
+    const o = new Array(9);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        o[r*3+c] = a[r*3]*b[c] + a[r*3+1]*b[3+c] + a[r*3+2]*b[6+c];
+      }
+    }
+    return o;
+  }
+  function rotVec(m, v) {
+    return [m[0]*v[0]+m[1]*v[1]+m[2]*v[2],
+            m[3]*v[0]+m[4]*v[1]+m[5]*v[2],
+            m[6]*v[0]+m[7]*v[1]+m[8]*v[2]];
+  }
+
+  // Group base orientations (pitchX, yawY, rollZ)
+  const GROUP_BASE = [
+    [-0.28, -0.34, -0.10],  // 0 left bloom
+    [-0.22,  0.32,  0.08],  // 1 right bloom
+    [-0.14,  0.18, -0.16],  // 2 closed bud
+    [-0.48,  0.02,  0.05],  // 3 crown bloom
+    [-0.20, -0.22,  0.14],  // 4 semi-open bud
+    [ 0,     0,     0  ]    // 5 stems / wrap / ribbon
+  ];
+  const L = [-0.38, 0.58, 0.72];
+
+  // ---------------------------------------------------------------------------
+  // Render loop
+  // ---------------------------------------------------------------------------
+  let start = performance.now(), last = start, avgDt = 16, stride = 1;
+  ctx.font = '8px ui-monospace, "SF Mono", Menlo, monospace';
+  ctx.textBaseline = 'middle';
+
+  function frame(now) {
+    const dt = Math.min(50, now - last); last = now;
+    avgDt = avgDt * 0.95 + dt * 0.05;
+    stride = avgDt > 28 ? 2 : 1;
+    const t = (now - start) * 0.001;
+
+    if (!dragging) targetYaw += 0.00115;
+    yaw += (targetYaw - yaw) * 0.08;
+    pitch += (targetPitch - pitch) * 0.08;
+    zoom += (targetZoom - zoom) * 0.09;
+
+    const Ruser = userMatrix(yaw, pitch + Math.sin(t * 0.28) * 0.035);
+    const focal = 1080 * baseScale * zoom;
+    const camDist = 8.8;
+
+    // Pure black backdrop
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, W, H);
+
+    // Soft ambient bloom behind the bouquet
+    const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.min(W, H) * 0.42);
+    halo.addColorStop(0, 'rgba(90, 16, 56, 0.14)');
+    halo.addColorStop(0.45, 'rgba(48, 8, 32, 0.05)');
+    halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle celestial corner: Orion's Belt + Rigel
+    drawCelestial(t);
+
+    // Additive stippled light
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Floating dust motes
+    for (let i = 0; i < dust.length; i++) {
+      const d = dust[i];
+      d.x += d.vx * dt * 0.001;
+      d.y += d.vy * dt * 0.001;
+      if (d.y < -0.02) { d.y = 1.02; d.x = Math.random(); }
+      if (d.x < -0.02) d.x = 1.02;
+      if (d.x > 1.02) d.x = -0.02;
+      const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * d.sp + d.ph));
+      const a = clamp(tw * d.z * 0.62, 0.03, 0.8);
+      const sx = (d.x + Math.sin(t * 0.35 + d.ph) * 0.006) * W;
+      const sy = d.y * H;
+      ctx.fillStyle = colorTable[d.c][Math.min(ALPHA_STEPS - 1, Math.floor(a * ALPHA_STEPS))];
+      if (d.glyph) {
+        ctx.fillText(d.glyph, sx, sy);
+      } else {
+        const r = d.r * (0.6 + 0.5 * d.z);
+        ctx.fillRect(sx, sy, r, r);
+      }
+      if (tw > 0.88 && d.z > 0.75) {
+        const gs = 10 * d.z;
+        ctx.drawImage(GLOWS[d.c], sx - gs/2, sy - gs/2, gs, gs);
+      }
+    }
+
+    // Per-group matrices with gentle coherent breeze sway
+    const G = [];
+    for (let g = 0; g < 6; g++) {
+      const base = GROUP_BASE[g];
+      const sx = Math.sin(t * 0.58 + g * 1.3) * 0.048;
+      const sy = Math.sin(t * 0.43 + g * 0.9) * 0.040;
+      const sz = Math.sin(t * 0.37 + g * 1.7) * 0.032;
+      const Rg = userMatrix(base[1] + sx, base[0] + sy);
+      const m = mul3(Ruser, Rg);
+      const a = rotVec(Ruser, ANCHORS[g]);
+      G.push({ m, ax: a[0], ay: a[1], az: a[2], sz, base: g });
+    }
+
+    const windAmp = 0.085;
+    const nL = P.n;
+    for (let i = 0; i < nL; i += stride) {
+      const g = G[P.gr[i]];
+      const m = g.m;
+      const sc = SCALES[g.base];
+      const roll = g.sz;
+      const cr = Math.cos(roll), sr = Math.sin(roll);
+      const lx = P.lx[i] * sc, ly = P.ly[i] * sc, lz = P.lz[i] * sc;
+      const rx = lx * cr - ly * sr;
+      const ry = lx * sr + ly * cr;
+
+      let wx = m[0]*rx + m[1]*ry + m[2]*lz + g.ax;
+      let wy = m[3]*rx + m[4]*ry + m[5]*lz + g.ay;
+      let wz = m[6]*rx + m[7]*ry + m[8]*lz + g.az;
+
+      const hf = clamp((wy + 3.4) / 5.6, 0, 1);
+      wx += Math.sin(t * 0.62 + wy * 0.55 + 0.3) * windAmp * hf;
+
+      const denom = camDist - wz;
+      if (denom <= 0.6) continue;
+      const f = focal / denom;
+      const sx = cx + wx * f;
+      const sy = cy - wy * f;
+      if (sx < -30 || sx > W + 30 || sy < -30 || sy > H + 30) continue;
+
+      const nx = P.nx[i], ny = P.ny[i], nz = P.nz[i];
+      const ndx = m[0]*nx + m[1]*ny + m[2]*nz;
+      const ndy = m[3]*nx + m[4]*ny + m[5]*nz;
+      const ndz = m[6]*nx + m[7]*ny + m[8]*nz;
+      const diff = Math.max(0, ndx*L[0] + ndy*L[1] + ndz*L[2]);
+      const spec = Math.pow(Math.max(0, ndz), 6) * 0.25;
+      const u = P.u[i];
+      const wave = 0.22 * Math.sin(u * 10.5 - t * 2.1 + P.ph[i] * 0.12);
+      const twinkle = 0.12 * Math.sin(t * 2.7 + P.ph[i]);
+      const bright = clamp(P.b[i] * (0.48 + 0.52 * diff + spec + wave + twinkle), 0.05, 1.35);
+
+      const ai = Math.min(ALPHA_STEPS - 1, Math.floor(bright * ALPHA_STEPS * 0.82));
+      const col = P.c[i];
+      ctx.fillStyle = colorTable[col][ai];
+
+      const ch = P.ch[i];
+      if (ch >= 0) {
+        ctx.fillText(GLYPHS[ch], sx, sy);
+      } else {
+        const sz = clamp(P.s[i] * f * (0.68 + 0.42 * bright), 0.65, 2.8);
+        ctx.fillRect(sx, sy, sz, sz);
+      }
+      if (P.g[i] && bright > 0.74) {
+        const gs = clamp(11 + bright * 14, 10, 26) * (f / 130);
+        ctx.drawImage(GLOWS[col], sx - gs/2, sy - gs/2, gs, gs);
+      }
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
